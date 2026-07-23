@@ -2,16 +2,21 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from database import supabase
-import scholarships
-import admin_routes
-import scholarships_crud
+from core.database import supabase
+from routers import scholarships
+from routers import admin
+from repositories import scholarships_repository
+from chatbot.router import router as chatbot_router
+
+
 
 app = FastAPI(
     title="API de Becas CGSU",
     description="API backend para gestión de becas y autenticación.",
     version="1.1.0"
 )
+
+app.include_router(chatbot_router)
 
 origins = [
     "http://localhost",
@@ -20,18 +25,20 @@ origins = [
     "https://becascgsuback.vercel.app", 
 ]
 
+from fastapi.middleware.cors import CORSMiddleware
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=["http://localhost:5173"],  # tu URL de Vite en dev
     allow_credentials=True,
-    allow_methods=["*"], 
+    allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(scholarships.router)
 
-app.include_router(admin_routes.router)
-app.include_router(scholarships_crud.router)
+app.include_router(admin.router)
+app.include_router(scholarships_repository.router)
 
 
 

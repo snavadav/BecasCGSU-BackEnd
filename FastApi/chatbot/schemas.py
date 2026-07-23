@@ -1,0 +1,31 @@
+from pydantic import BaseModel
+from typing import List, Optional
+
+
+class ChatOption(BaseModel):
+    """Una opción de botón que el usuario puede presionar."""
+    label: str          # Texto del botón, ej. "Ver becas activas"
+    next_node_id: str   # A qué nodo lleva si se presiona, ej. "becas_info"
+
+
+class ChatNode(BaseModel):
+    """
+    Un 'paso' del árbol de decisión: un mensaje del bot + las opciones
+    que el usuario puede elegir a continuación.
+    """
+    id: str
+    message: str
+    options: List[ChatOption] = []
+    # Si es True, el frontend sabe que no hay más opciones (fin de una rama)
+    is_final: bool = False
+
+
+class ChatSelectRequest(BaseModel):
+    """Lo que manda el frontend cuando el usuario presiona un botón."""
+    node_id: str
+
+
+class ChatResponse(BaseModel):
+    """Respuesta estándar de cualquier endpoint del chatbot."""
+    status: str = "success"
+    node: ChatNode

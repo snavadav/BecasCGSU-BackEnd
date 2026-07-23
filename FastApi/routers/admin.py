@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, Body
-from database import supabase_admin
-from auth_utils import get_current_user_profile
+from core.database import supabase_admin
+from core.security import get_current_user_profile
 from pydantic import BaseModel, EmailStr
 from typing import Optional, List
 

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
-from database import supabase
+from core.database import supabase
 import re
 
 router = APIRouter()
