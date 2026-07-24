@@ -7,7 +7,7 @@ from routers import scholarships
 from routers import admin
 from repositories import scholarships_repository
 from chatbot.router import router as chatbot_router
-
+from routers import analytics
 
 
 app = FastAPI(
@@ -15,7 +15,7 @@ app = FastAPI(
     description="API backend para gestión de becas y autenticación.",
     version="1.1.0"
 )
-
+app.include_router(analytics)
 app.include_router(chatbot_router)
 
 origins = [
