@@ -1,6 +1,14 @@
 .DS_Store
 *.pyc
 
+# Ignorar entorno virtual
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+
+
 # --- Ignorar de FastAPI ---
 FastApi/venv/
 FastApi/.venv/
