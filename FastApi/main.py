@@ -15,7 +15,7 @@ app = FastAPI(
     description="API backend para gestión de becas y autenticación.",
     version="1.1.0"
 )
-app.include_router(analytics)
+app.include_router(analytics.router)
 app.include_router(chatbot_router)
 
 origins = [
