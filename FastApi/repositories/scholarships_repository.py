@@ -12,6 +12,10 @@ logger = logging.getLogger(__name__)
 
 # --- SECURITY HELPERS ---
 
+def create_beca(beca_data: dict):
+    response = supabase.table("becas").insert(beca_data).execute()
+    return response.data
+
 def verify_admin_or_campus_admin(profile: dict):
     """Verifica que el usuario sea admin o campus_admin."""
     if profile.get('role') not in ['admin', 'campus_admin']:
