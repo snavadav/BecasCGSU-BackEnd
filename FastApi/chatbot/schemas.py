@@ -1,6 +1,18 @@
 from pydantic import BaseModel
 from typing import List, Optional
 
+class BecaCreate(BaseModel):
+    nombre: str
+    categoria: Optional[str] = None
+    centros_universitarios: Optional[str] = None
+    descripcion: Optional[str] = None
+    publico_objetivo: Optional[str] = None
+    requisitos: Optional[str] = None
+    periodicidad: Optional[str] = None
+    tipo_apoyo: Optional[str] = None
+    contacto: Optional[str] = None
+    enlace: Optional[str] = None
+
 
 class ChatOption(BaseModel):
     """Una opción de botón que el usuario puede presionar."""
