@@ -8,12 +8,11 @@ administrarlo sin tocar código.
 """
 
 # --- Datos de contacto de asesores (EDITAR CON INFO REAL) ---
-ADVISOR_CONTACT = {
-    "email": "becas@tu-universidad.edu.mx",
-    "phone": "+52 33 0000 0000",
-    "whatsapp": "+52 33 0000 0000",
-    "office_hours": "Lunes a viernes, 9:00 a 17:00 hrs",
-    "location": "Oficina de Becas, Edificio Central, Planta Baja",
+ADVISOR_CONTACT = { 
+    "email": "becas@udg.mx",
+    "phone": "+33 3134-2222 ext. 12345",
+    "office_hours": "Lunes a viernes, 8:00 a 18:00 hrs",
+    "location": "Oficina de Becas, Av. Juárez No. 976, Col. Centro, Guadalajara, Jal.",
 }
 
 # --- Requisitos generales aplicables a la mayoría de las becas ---
@@ -51,7 +50,6 @@ CONTACT_MESSAGE = (
     "Puedes ponerte en contacto con un asesor de becas por estos medios:\n\n"
     f"📧 Correo: {ADVISOR_CONTACT['email']}\n"
     f"📞 Teléfono: {ADVISOR_CONTACT['phone']}\n"
-    f"💬 WhatsApp: {ADVISOR_CONTACT['whatsapp']}\n"
     f"🕐 Horario: {ADVISOR_CONTACT['office_hours']}\n"
     f"📍 Ubicación: {ADVISOR_CONTACT['location']}"
 )

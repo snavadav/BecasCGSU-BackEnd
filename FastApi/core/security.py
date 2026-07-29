@@ -1,25 +1,27 @@
-from fastapi import HTTPException, Header
+from fastapi import HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from core.database import supabase_admin
 import logging
 
 # Se crea una sola vez cuando se carga el módulo
 logger = logging.getLogger(__name__)
 
+# Esquema de seguridad Bearer: hace que Swagger muestre el botón "Authorize"
+# y extrae/valida el header Authorization automáticamente
+security_scheme = HTTPBearer()
 
-async def get_current_user_profile(authorization: str = Header(None)):
+
+async def get_current_user_profile(
+    credentials: HTTPAuthorizationCredentials = Depends(security_scheme)
+):
     """
     Valida el token JWT enviado en el encabezado Authorization
     y devuelve el perfil del usuario desde Supabase.
     """
 
-    if not authorization:
-        raise HTTPException(
-            status_code=401,
-            detail="Falta el token de autenticación"
-        )
-
     try:
-        token = authorization.replace("Bearer ", "")
+        # HTTPBearer ya quitó el prefijo "Bearer "; esto es el token limpio
+        token = credentials.credentials
 
         user_response = supabase_admin.auth.get_user(token)
         user_id = user_response.user.id
@@ -50,6 +52,6 @@ async def get_current_user_profile(authorization: str = Header(None)):
         logger.exception("Error al obtener el perfil del usuario")
 
         raise HTTPException(
-            status_code=500,
-            detail="Error interno del servidor"
+            status_code=401,
+            detail="Token inválido o expirado"
         )
