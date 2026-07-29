@@ -1,156 +1,308 @@
-from fastapi import APIRouter, HTTPException, Query
-from typing import Optional
-from core.database import supabase
-import re
+import logging
+from fastapi import APIRouter, HTTPException, Depends
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, model_validator
+from typing import Optional, List, Literal
+from datetime import datetime
+from core.database import supabase, supabase_admin  # público para lecturas, admin para escrituras
+from core.security import get_current_user_profile
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# --- SECURITY HELPERS ---
+
+def verify_admin_or_campus_admin(profile: dict):
+    """Verifica que el usuario sea admin o campus_admin."""
+    if profile.get('role') not in ['admin', 'campus_admin']:
+        raise HTTPException(
+            status_code=403,
+            detail="Acceso denegado: Se requieren permisos de administrador"
+        )
 
 
-def sanitize_search_term(search_term: str) -> str:
+def verify_super_admin(profile: dict):
+    """Verifica que el usuario sea super admin (admin global)."""
+    if profile.get('role') != 'admin':
+        raise HTTPException(
+            status_code=403,
+            detail="Acceso denegado: Se requieren permisos de Super Admin"
+        )
+
+
+def verify_campus_ownership(profile: dict, university_center_id: str):
     """
-    Sanitize search term to prevent SQL injection by escaping special characters.
-    
-    Args:
-        search_term: The raw search string from user input
-        
-    Returns:
-        Sanitized search term safe for use in ILIKE queries
+    Verifica que un campus_admin solo pueda gestionar becas de su campus.
+    Super admin puede gestionar cualquier campus.
     """
-    if not search_term:
-        return ""
-    
-    # Escape special characters that have meaning in ILIKE patterns
-    # % = wildcard for any characters
-    # _ = wildcard for single character
-    # \ = escape character
-    sanitized = search_term.replace('\\', '\\\\')  # Escape backslashes first
-    sanitized = sanitized.replace('%', '\\%')      # Escape percent signs
-    sanitized = sanitized.replace('_', '\\_')      # Escape underscores
-    
-    # Remove any null bytes
-    sanitized = sanitized.replace('\x00', '')
-    
-    # Limit length to prevent DoS
-    max_length = 100
-    if len(sanitized) > max_length:
-        sanitized = sanitized[:max_length]
-    
-    return sanitized.strip()
+    role = profile.get('role')
 
-@router.get(path= "/scholarships")
-async def get_scholarships(
-    status: Optional[str] = Query(None, description="Filter by status (e.g., 'Abierta', 'Cerrada')"),
-    university_center_id: Optional[str] = Query(None, description="Filter by university center ID"),
-    scholarship_type_id: Optional[str] = Query(None, description="Filter by scholarship type ID"),
-    search: Optional[str] = Query(None, description="Search in title and description"),
-    limit: Optional[int] = Query(100, ge=1, le=1000, description="Maximum number of results (1-1000)"),
-    offset: Optional[int] = Query(0, ge=0, description="Number of results to skip for pagination")
-) -> dict:
-    """
-    Get scholarships with optional server-side filters for better performance.
-    
-    Query parameters:
-    - status: Filter by status (e.g., 'Abierta', 'Cerrada')
-    - university_center_id: Filter by university center ID
-    - scholarship_type_id: Filter by scholarship type ID
-    - search: Search in title and description
-    - limit: Maximum number of results (1-1000, default: 100)
-    - offset: Number of results to skip for pagination (default: 0)
+    if role == 'admin':
+        return True  # Super admin puede todo
 
-    Returns:
-        A dictionary with the status, data, count of returned items, total items, limit, and offset.
+    if role == 'campus_admin':
+        campus = profile.get('campus')
+        if not campus:
+            raise HTTPException(
+                status_code=403,
+                detail="Tu usuario es Admin de Sede pero no tiene campus asignado"
+            )
+        if campus != university_center_id:
+            raise HTTPException(
+                status_code=403,
+                detail="No tienes permiso para gestionar becas de otro campus"
+            )
+        return True
 
-    Raises:
-        HTTPException: If there is an error fetching data from the database.
-    """
-    if not supabase:
-        raise HTTPException(status_code=503, detail="Servicio de base de datos no disponible")
+    return False
 
-    try:
-        # Start building the query
-        query = supabase.table('scholarships').select('*', count='exact')
-        
-        # Apply server-side filters
-        if status:
-            query = query.eq('status', status)
-        
-        if university_center_id:
-            query = query.eq('university_center_id', university_center_id)
-        
-        if scholarship_type_id:
-            query = query.eq('scholarship_type_id', scholarship_type_id)
-        
-        # Search in title and description using OR condition with sanitized input
-        if search:
-            sanitized_search = sanitize_search_term(search)
-            
-            if sanitized_search:
-                query = query.or_(f'title.ilike.%{sanitized_search}%,description.ilike.%{sanitized_search}%')
-        
-        # Apply pagination
-        query = query.range(offset, offset + limit - 1)
-        
-        # Execute query
-        response = query.execute()
-        
-        return {
-            "status": "success",
-            "data": response.data,
-            "count": len(response.data),
-            "total": response.count,
-            "limit": limit,
-            "offset": offset
-        }
 
-    except Exception as e:
-        print(f"Error al obtener becas: {e}")
-        raise HTTPException(status_code=500, detail=f"Error interno al obtener becas: {str(e)}")
+# --- MODELOS DE DATOS ---
 
-@router.get(path="/scholarship-types")
-async def get_scholarship_types() -> dict:
-    """
-    Get all scholarship types for filter dropdown
+ScholarshipStatus = Literal["active", "closed", "draft", "archived"]
 
-    Returns a list of scholarship types with their IDs and names.
 
-    Returns:
-        A dictionary with the status and data containing scholarship types.
+class ScholarshipCreate(BaseModel):
+    title: str
+    description: str
+    university_center_id: str  # UUID
+    scholarship_type_id: str  # UUID
+    requirements: Optional[List[str]] = []  # JSONB: lo manejamos como lista de textos
+    monto: Optional[float] = None
+    duracion: Optional[str] = None
+    application_start_date: datetime
+    application_end_date: datetime
+    status: ScholarshipStatus = "active"
 
-    Raises:
-        HTTPException: If there is an error fetching data from the database.
+    @model_validator(mode="after")
+    def check_dates(self):
+        if self.application_end_date <= self.application_start_date:
+            raise ValueError(
+                "La fecha de fin debe ser posterior a la fecha de inicio"
+            )
+        return self
 
-    """
 
-    if not supabase:
-        raise HTTPException(status_code=503, detail="Servicio de base de datos no disponible")
+class ScholarshipUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    university_center_id: Optional[str] = None
+    scholarship_type_id: Optional[str] = None
+    requirements: Optional[List[str]] = None
+    monto: Optional[float] = None
+    duracion: Optional[str] = None
+    application_start_date: Optional[datetime] = None
+    application_end_date: Optional[datetime] = None
+    status: Optional[ScholarshipStatus] = None
 
-    try:
-        response = supabase.table('scholarship_types').select('id, name').execute()
-        return {"status": "success", "data": response.data}
-    except Exception as e:
-        print(f"Error al obtener tipos de beca: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    @model_validator(mode="after")
+    def check_dates(self):
+        # Solo validamos si ambas fechas vienen en el mismo payload de update.
+        if self.application_start_date and self.application_end_date:
+            if self.application_end_date <= self.application_start_date:
+                raise ValueError(
+                    "La fecha de fin debe ser posterior a la fecha de inicio"
+                )
+        return self
+
+
+# --- PERFIL DEL USUARIO AUTENTICADO ---
+
+@router.get(path="/me")
+async def get_me(profile: dict = Depends(get_current_user_profile)):
+    """Devuelve el perfil del usuario autenticado (incluye su rol)."""
+    return profile
+
+
+# --- CATÁLOGOS (lectura pública para llenar selects del front) ---
 
 @router.get(path="/university-centers")
-async def get_university_centers() -> dict:
-    """
-    Get all university centers for filter dropdown
+async def list_university_centers():
+    """Lista los centros universitarios."""
+    try:
+        response = await run_in_threadpool(
+            lambda: supabase.table('university_centers')
+                .select('id, name, acronym')
+                .order('name')
+                .execute()
+        )
+        return response.data
+    except Exception:
+        logger.exception("Error listing university centers")
+        raise HTTPException(status_code=500, detail="Error al obtener centros")
 
-    Returns a list of university centers with their IDs and names.
 
-    Returns:
-        A dictionary with the status and data containing university centers.
+@router.get(path="/scholarship-types")
+async def list_scholarship_types():
+    """Lista los tipos de beca."""
+    try:
+        response = await run_in_threadpool(
+            lambda: supabase.table('scholarship_types')
+                .select('id, name')
+                .order('name')
+                .execute()
+        )
+        return response.data
+    except Exception:
+        logger.exception("Error listing scholarship types")
+        raise HTTPException(status_code=500, detail="Error al obtener tipos de beca")
 
-    Raises:
-        HTTPException: If there is an error fetching data from the database.
-    """
 
-    if not supabase:
-        raise HTTPException(status_code=503, detail="Servicio de base de datos no disponible")
+# --- RUTAS DEL CRUD ---
+
+# 0. LISTAR BECAS (Read) - Público
+@router.get(path="/scholarships")
+async def list_scholarships():
+    """Lista todas las becas con su centro universitario y tipo."""
+    try:
+        response = await run_in_threadpool(
+            lambda: supabase.table('scholarships')
+                .select('*, university_centers(name, acronym), scholarship_types(name)')
+                .order('created_at', desc=True)
+                .execute()
+        )
+        return response.data
+    except Exception:
+        logger.exception("Error listing scholarships")
+        raise HTTPException(status_code=500, detail="Error al obtener becas")
+
+
+# 1. CREAR BECA (Create) - Admin
+@router.post(path="/scholarships")
+async def create_scholarship(
+    scholarship: ScholarshipCreate,
+    profile: dict = Depends(get_current_user_profile)
+):
+    """Crea una nueva beca. Requiere permisos de admin o campus_admin."""
+    verify_admin_or_campus_admin(profile)
+
+    # Verificar que campus_admin solo cree becas de su campus
+    verify_campus_ownership(profile, scholarship.university_center_id)
+
+    if not supabase_admin:
+        raise HTTPException(status_code=503, detail="Falta Service Key para escritura")
 
     try:
-        response = supabase.table('university_centers').select('id, name').execute()
-        return {"status": "success", "data": response.data}
+        # Convertimos el modelo a diccionario y las fechas a string ISO
+        data = scholarship.model_dump()
+        data['application_start_date'] = data['application_start_date'].isoformat()
+        data['application_end_date'] = data['application_end_date'].isoformat()
+
+        response = await run_in_threadpool(
+            lambda: supabase_admin.table('scholarships').insert(data).execute()
+        )
+        return {"status": "success", "message": "Beca creada", "data": response.data}
+    except HTTPException:
+        raise
     except Exception as e:
-        print(f"Error al obtener centros universitarios: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error creating scholarship")
+        raise HTTPException(status_code=400, detail="Error al crear beca")
+
+
+# 2. ACTUALIZAR BECA (Update) - Admin
+@router.put(path="/scholarships/{scholarship_id}")
+async def update_scholarship(
+    scholarship_id: str,
+    scholarship: ScholarshipUpdate,
+    profile: dict = Depends(get_current_user_profile)
+):
+    """Actualiza una beca existente. Requiere permisos de admin o campus_admin."""
+    verify_admin_or_campus_admin(profile)
+
+    if not supabase_admin:
+        raise HTTPException(status_code=503, detail="Falta Service Key")
+
+    try:
+        # Primero verificar que la beca existe y obtener su campus
+        existing = await run_in_threadpool(
+            lambda: supabase_admin.table('scholarships')
+                .select('university_center_id')
+                .eq('id', scholarship_id)
+                .single()
+                .execute()
+        )
+
+        if not existing.data:
+            raise HTTPException(status_code=404, detail="Beca no encontrada")
+
+        # Verificar permisos de campus
+        verify_campus_ownership(profile, existing.data['university_center_id'])
+
+        # Si se está cambiando el campus, verificar permisos para el nuevo campus
+        if scholarship.university_center_id:
+            verify_campus_ownership(profile, scholarship.university_center_id)
+
+        # Filtramos campos vacíos
+        update_data = {
+            k: v for k, v in scholarship.model_dump().items() if v is not None
+        }
+
+        if not update_data:
+            raise HTTPException(status_code=400, detail="No se enviaron datos")
+
+        # Serializar fechas si existen
+        if 'application_start_date' in update_data:
+            update_data['application_start_date'] = update_data['application_start_date'].isoformat()
+        if 'application_end_date' in update_data:
+            update_data['application_end_date'] = update_data['application_end_date'].isoformat()
+
+        response = await run_in_threadpool(
+            lambda: supabase_admin.table('scholarships')
+                .update(update_data)
+                .eq('id', scholarship_id)
+                .execute()
+        )
+        if not response.data:
+            raise HTTPException(status_code=404, detail="Beca no encontrada")
+        return {"status": "success", "message": "Beca actualizada", "data": response.data}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Error updating scholarship")
+        raise HTTPException(status_code=400, detail="Error al actualizar beca")
+
+
+# 3. ELIMINAR BECA (Delete) - Admin
+@router.delete(path="/scholarships/{scholarship_id}")
+async def delete_scholarship(
+    scholarship_id: str,
+    profile: dict = Depends(get_current_user_profile)
+):
+    """Elimina una beca. Requiere permisos de admin o campus_admin."""
+    verify_admin_or_campus_admin(profile)
+
+    if not supabase_admin:
+        raise HTTPException(status_code=503, detail="Falta Service Key")
+
+    try:
+        # Verificar que la beca existe y obtener su campus para validar permisos
+        existing = await run_in_threadpool(
+            lambda: supabase_admin.table('scholarships')
+                .select('university_center_id')
+                .eq('id', scholarship_id)
+                .single()
+                .execute()
+        )
+
+        if not existing.data:
+            raise HTTPException(status_code=404, detail="Beca no encontrada")
+
+        # Verificar permisos de campus
+        verify_campus_ownership(profile, existing.data['university_center_id'])
+
+        response = await run_in_threadpool(
+            lambda: supabase_admin.table('scholarships')
+                .delete()
+                .eq('id', scholarship_id)
+                .execute()
+        )
+        if not response.data:
+            raise HTTPException(status_code=404, detail="Beca no encontrada (ya eliminada?)")
+        return {"status": "success", "message": "Beca eliminada", "data": response.data}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Error deleting scholarship")
+        raise HTTPException(status_code=400, detail="Error al eliminar beca")
