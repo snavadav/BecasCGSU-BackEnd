@@ -1,3 +1,4 @@
+
 import logging
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
@@ -19,7 +20,6 @@ def verify_admin_or_campus_admin(profile: dict):
             status_code=403,
             detail="Acceso denegado: Se requieren permisos de administrador"
         )
-
 
 def verify_super_admin(profile: dict):
     """Verifica que el usuario sea super admin (admin global)."""
