@@ -27,7 +27,7 @@ supabase/supabase/generated/
 supabase/supabase/seed.sql
 supabase/supabase/tests.sql
 supabase/.vscode/
-
+supabase/.temp/
 # --- Otros ---
 .ss/
 package-lock.json
