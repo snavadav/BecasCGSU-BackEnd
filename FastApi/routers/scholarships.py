@@ -66,13 +66,19 @@ class ScholarshipCreate(BaseModel):
     title: str
     description: str
     university_center_id: str  # UUID
-    scholarship_type_id: str  # UUID
+    scholarship_type_id: Optional[str] = None  # UUID
     requirements: Optional[List[str]] = []  # JSONB: lo manejamos como lista de textos
     monto: Optional[float] = None
     duracion: Optional[str] = None
+    target_audience: Optional[str] = None
+    frequency: Optional[str] = None
+    support_type: Optional[str] = None
+    contact: Optional[str] = None
+    url: Optional[str] = None
     application_start_date: datetime
     application_end_date: datetime
     status: ScholarshipStatus = "active"
+
 
     @model_validator(mode="after")
     def check_dates(self):
@@ -91,6 +97,11 @@ class ScholarshipUpdate(BaseModel):
     requirements: Optional[List[str]] = None
     monto: Optional[float] = None
     duracion: Optional[str] = None
+    target_audience: Optional[str] = None
+    frequency: Optional[str] = None
+    support_type: Optional[str] = None
+    contact: Optional[str] = None
+    url: Optional[str] = None
     application_start_date: Optional[datetime] = None
     application_end_date: Optional[datetime] = None
     status: Optional[ScholarshipStatus] = None
