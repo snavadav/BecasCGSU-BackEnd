@@ -1,47 +1,274 @@
 import logging
-from fastapi import APIRouter, HTTPException
+from collections import Counter
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 
 from core.database import supabase, supabase_admin
+
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 logger = logging.getLogger(__name__)
 
 
+class ScholarshipClickCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=250)
+
+
 @router.post("/visit")
 async def register_visit():
     """
-    Registra una visita al sitio. El frontend llama esto una vez por sesión
-    (no en cada clic, para no inflar el conteo artificialmente).
+    Registra una visita general al portal.
     """
     if not supabase_admin:
-        raise HTTPException(status_code=503, detail="Servicio de base de datos no disponible")
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
 
     try:
         await run_in_threadpool(
-            lambda: supabase_admin.table('page_views').insert({}).execute()
+            lambda: (
+                supabase_admin
+                .table("page_views")
+                .insert({})
+                .execute()
+            )
         )
-        return {"status": "success"}
+
+        return {
+            "status": "success",
+            "message": "Visita registrada",
+        }
+
     except Exception:
         logger.exception("Error al registrar visita")
-        raise HTTPException(status_code=500, detail="Error interno al registrar la visita")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Error interno al registrar la visita",
+        )
 
 
 @router.get("/visits")
 async def get_total_visits():
     """
-    Devuelve el número total de visitas registradas.
-    Usa count='exact' (igual que en tus otros endpoints) para obtener el
-    total sin tener que traer todas las filas.
+    Devuelve el total de visitas registradas.
     """
     if not supabase:
-        raise HTTPException(status_code=503, detail="Servicio de base de datos no disponible")
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
 
     try:
         response = await run_in_threadpool(
-            lambda: supabase.table('page_views').select('id', count='exact').execute()
+            lambda: (
+                supabase
+                .table("page_views")
+                .select("id", count="exact")
+                .execute()
+            )
         )
-        return {"status": "success", "total_visits": response.count or 0}
+
+        return {
+            "status": "success",
+            "total_visits": response.count or 0,
+        }
+
     except Exception:
         logger.exception("Error al obtener el total de visitas")
-        raise HTTPException(status_code=500, detail="Error interno al obtener las visitas")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Error interno al obtener las visitas",
+        )
+
+
+@router.post("/scholarships/{scholarship_id}/click")
+async def register_scholarship_click(
+    scholarship_id: UUID,
+    payload: ScholarshipClickCreate,
+):
+    """
+    Registra una consulta realizada sobre una beca.
+    """
+    if not supabase_admin:
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
+
+    row = {
+        "scholarship_id": str(scholarship_id),
+        "scholarship_title": payload.title.strip(),
+    }
+
+    try:
+        response = await run_in_threadpool(
+            lambda: (
+                supabase_admin
+                .table("scholarship_clicks")
+                .insert(row)
+                .execute()
+            )
+        )
+
+        return {
+            "status": "success",
+            "message": "Consulta registrada",
+            "data": response.data,
+        }
+
+    except Exception:
+        logger.exception("Error al registrar clic de beca")
+
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo registrar la consulta de la beca",
+        )
+
+
+@router.get("/scholarships/ranking")
+async def get_scholarship_ranking(
+    limit: int = Query(default=5, ge=1, le=20),
+):
+    """
+    Obtiene las becas más y menos consultadas.
+
+    Cada elemento conserva todos los datos reales de la beca para que
+    el frontend pueda abrir directamente el modal informativo.
+    """
+    if not supabase:
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
+
+    try:
+        clicks_response = await run_in_threadpool(
+            lambda: (
+                supabase
+                .table("scholarship_clicks")
+                .select("scholarship_id,scholarship_title")
+                .execute()
+            )
+        )
+
+        scholarships_response = await run_in_threadpool(
+            lambda: (
+                supabase
+                .table("scholarships")
+                .select(
+                    """
+                    *,
+                    scholarship_types (
+                        id,
+                        name
+                    ),
+                    university_centers (
+                        id,
+                        name,
+                        acronym
+                    )
+                    """
+                )
+                .execute()
+            )
+        )
+
+        clicks = clicks_response.data or []
+        scholarships = scholarships_response.data or []
+
+        click_counts = Counter(
+            str(click["scholarship_id"])
+            for click in clicks
+            if click.get("scholarship_id")
+        )
+
+        historical_titles = {
+            str(click["scholarship_id"]): click.get("scholarship_title")
+            for click in clicks
+            if click.get("scholarship_id")
+        }
+
+        ranking = []
+
+        for scholarship in scholarships:
+            scholarship_id = str(scholarship.get("id"))
+
+            ranking.append(
+                {
+                    **scholarship,
+                    "id": scholarship_id,
+                    "title": (
+                        scholarship.get("title")
+                        or historical_titles.get(scholarship_id)
+                        or "Beca sin nombre"
+                    ),
+                    "views": click_counts.get(scholarship_id, 0),
+                }
+            )
+
+        # Mantiene registros históricos incluso si una beca fue eliminada.
+        existing_ids = {
+            str(scholarship.get("id"))
+            for scholarship in scholarships
+        }
+
+        for scholarship_id, views in click_counts.items():
+            if scholarship_id not in existing_ids:
+                ranking.append(
+                    {
+                        "id": scholarship_id,
+                        "title": historical_titles.get(
+                            scholarship_id,
+                            "Beca no disponible",
+                        ),
+                        "views": views,
+                        "status": "archived",
+                    }
+                )
+
+        most_viewed = sorted(
+            ranking,
+            key=lambda item: (
+                -item["views"],
+                item["title"].lower(),
+            ),
+        )[:limit]
+
+        most_viewed_ids = {
+            item["id"]
+            for item in most_viewed
+        }
+
+        least_viewed_candidates = [
+            item
+            for item in ranking
+            if item["id"] not in most_viewed_ids
+        ]
+
+        least_viewed = sorted(
+            least_viewed_candidates,
+            key=lambda item: (
+                item["views"],
+                item["title"].lower(),
+            ),
+        )[:limit]
+
+        return {
+            "status": "success",
+            "most_viewed": most_viewed,
+            "least_viewed": least_viewed,
+        }
+
+    except Exception:
+        logger.exception("Error al obtener ranking de becas")
+
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo obtener el ranking de becas",
+        )
