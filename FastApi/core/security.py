@@ -41,6 +41,12 @@ async def get_current_user_profile(
                 detail="Perfil de usuario no encontrado"
             )
 
+        if not profile_response.data.get("is_active", True):
+            raise HTTPException(
+                status_code=403,
+                detail="Tu cuenta ha sido desactivada. Contacta a un administrador.",
+            )
+
         return profile_response.data
 
     # Si ya es un HTTPException, simplemente lo volvemos a lanzar

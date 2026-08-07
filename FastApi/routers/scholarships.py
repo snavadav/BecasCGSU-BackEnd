@@ -21,6 +21,28 @@ def verify_admin_or_campus_admin(profile: dict):
             detail="Acceso denegado: Se requieren permisos de administrador"
         )
 
+
+def verify_management_access(profile: dict):
+    """Permite consultar el panel a admin, campus_admin y reviewer."""
+    if profile.get("role") not in ["admin", "campus_admin", "reviewer"]:
+        raise HTTPException(status_code=403, detail="No tienes acceso al panel de gestión")
+
+
+async def record_scholarship_activity(profile: dict, action: str, scholarship_id: str | None, university_center_id: str, title: str):
+    """Guarda el historial del panel. Un fallo de auditoría no revierte el CRUD."""
+    try:
+        await run_in_threadpool(
+            lambda: supabase_admin.table("scholarship_activity_log").insert({
+                "scholarship_id": scholarship_id,
+                "university_center_id": university_center_id,
+                "actor_id": profile["id"],
+                "action": action,
+                "scholarship_title": title,
+            }).execute()
+        )
+    except Exception:
+        logger.exception("No se pudo registrar la actividad de la beca")
+
 def verify_super_admin(profile: dict):
     """Verifica que el usuario sea super admin (admin global)."""
     if profile.get('role') != 'admin':
@@ -178,6 +200,71 @@ async def list_scholarships():
         raise HTTPException(status_code=500, detail="Error al obtener becas")
 
 
+@router.get(path="/management/scholarships")
+async def list_management_scholarships(
+    profile: dict = Depends(get_current_user_profile),
+):
+    """Lista becas para el panel, filtrando por centro a subadministradores y revisores."""
+    verify_management_access(profile)
+    try:
+        def query_scholarships():
+            query = (
+                supabase_admin.table("scholarships")
+                .select("*, university_centers(name, acronym), scholarship_types(name)")
+                .order("created_at", desc=True)
+            )
+            if profile.get("role") in ("campus_admin", "reviewer"):
+                campus = profile.get("campus")
+                if not campus:
+                    raise HTTPException(status_code=403, detail="Tu cuenta no tiene centro universitario asignado")
+                query = query.eq("university_center_id", campus)
+            return query.execute()
+
+        response = await run_in_threadpool(query_scholarships)
+        return response.data
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error listing management scholarships")
+        raise HTTPException(status_code=500, detail="Error al obtener becas")
+
+
+@router.get(path="/management/summary")
+async def get_management_summary(profile: dict = Depends(get_current_user_profile)):
+    """Resumen e historial del alcance permitido para el usuario autenticado."""
+    verify_management_access(profile)
+    try:
+        def fetch_summary():
+            scholarships_query = supabase_admin.table("scholarships").select("id, status", count="exact")
+            activity_query = (
+                supabase_admin.table("scholarship_activity_log")
+                .select("id, action, scholarship_title, created_at, actor_id")
+                .order("created_at", desc=True)
+                .limit(10)
+            )
+            if profile.get("role") in ("campus_admin", "reviewer"):
+                campus = profile.get("campus")
+                if not campus:
+                    raise HTTPException(status_code=403, detail="Tu cuenta no tiene centro universitario asignado")
+                scholarships_query = scholarships_query.eq("university_center_id", campus)
+                activity_query = activity_query.eq("university_center_id", campus)
+            return scholarships_query.execute(), activity_query.execute()
+
+        scholarships, activity = await run_in_threadpool(fetch_summary)
+        items = scholarships.data or []
+        return {
+            "total": len(items),
+            "active": sum(item.get("status") == "active" for item in items),
+            "draft": sum(item.get("status") == "draft" for item in items),
+            "history": activity.data or [],
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error loading management summary")
+        raise HTTPException(status_code=500, detail="Error al obtener el resumen")
+
+
 # 1. CREAR BECA (Create) - Admin
 @router.post(path="/scholarships")
 async def create_scholarship(
@@ -201,6 +288,10 @@ async def create_scholarship(
 
         response = await run_in_threadpool(
             lambda: supabase_admin.table('scholarships').insert(data).execute()
+        )
+        created = response.data[0]
+        await record_scholarship_activity(
+            profile, "created", created["id"], created["university_center_id"], created["title"]
         )
         return {"status": "success", "message": "Beca creada", "data": response.data}
     except HTTPException:
@@ -265,6 +356,10 @@ async def update_scholarship(
         )
         if not response.data:
             raise HTTPException(status_code=404, detail="Beca no encontrada")
+        updated = response.data[0]
+        await record_scholarship_activity(
+            profile, "updated", updated["id"], updated["university_center_id"], updated["title"]
+        )
         return {"status": "success", "message": "Beca actualizada", "data": response.data}
 
     except HTTPException:
@@ -310,6 +405,10 @@ async def delete_scholarship(
         )
         if not response.data:
             raise HTTPException(status_code=404, detail="Beca no encontrada (ya eliminada?)")
+        deleted = response.data[0]
+        await record_scholarship_activity(
+            profile, "deleted", scholarship_id, existing.data["university_center_id"], deleted.get("title", "Beca eliminada")
+        )
         return {"status": "success", "message": "Beca eliminada", "data": response.data}
 
     except HTTPException:

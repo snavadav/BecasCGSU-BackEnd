@@ -77,7 +77,7 @@ async def register_user(credentials: UserCredentials):
         return {
             "status": "success", 
             "message": "Usuario registrado correctamente", 
-            "user_id": response.user.id
+            "user_id": response.user.id # type: ignore
         }
 
     except Exception as e:

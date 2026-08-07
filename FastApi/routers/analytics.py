@@ -134,6 +134,7 @@ async def register_scholarship_click(
 @router.get("/scholarships/ranking")
 async def get_scholarship_ranking(
     limit: int = Query(default=5, ge=1, le=20),
+    university_center_id: UUID | None = Query(default=None),
 ):
     """
     Obtiene las becas más y menos consultadas.
@@ -157,11 +158,9 @@ async def get_scholarship_ranking(
             )
         )
 
-        scholarships_response = await run_in_threadpool(
-            lambda: (
-                supabase
-                .table("scholarships")
-                .select(
+        def get_scholarships():
+            query = (
+                supabase.table("scholarships").select(
                     """
                     *,
                     scholarship_types (
@@ -175,9 +174,12 @@ async def get_scholarship_ranking(
                     )
                     """
                 )
-                .execute()
             )
-        )
+            if university_center_id:
+                query = query.eq("university_center_id", str(university_center_id))
+            return query.execute()
+
+        scholarships_response = await run_in_threadpool(get_scholarships)
 
         clicks = clicks_response.data or []
         scholarships = scholarships_response.data or []
@@ -219,7 +221,7 @@ async def get_scholarship_ranking(
         }
 
         for scholarship_id, views in click_counts.items():
-            if scholarship_id not in existing_ids:
+            if not university_center_id and scholarship_id not in existing_ids:
                 ranking.append(
                     {
                         "id": scholarship_id,
