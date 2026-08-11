@@ -39,13 +39,6 @@ REQUIREMENTS_MESSAGE = (
     "consulta la sección 'Información sobre becas'."
 )
 
-APPLICATION_STATUS_MESSAGE = (
-    "Por ahora no tenemos disponible la consulta automática del estado "
-    "de tu solicitud, ¡pero ya estamos trabajando en ello! 🚧\n\n"
-    "Mientras tanto, puedes contactar directamente a un asesor para "
-    "que te ayude a revisar el estado de tu solicitud."
-)
-
 CONTACT_MESSAGE = (
     "Puedes ponerte en contacto con un asesor de becas por estos medios:\n\n"
     f"📧 Correo: {ADVISOR_CONTACT['email']}\n"
@@ -58,4 +51,16 @@ NO_ACTIVE_SCHOLARSHIPS_MESSAGE = (
     "En este momento no hay becas activas disponibles. "
     "Te invito a volver a consultar más adelante, o contactar a un "
     "asesor si tienes dudas."
+)
+
+CHOOSING_HELP_MESSAGE = (
+    "Para encontrar una beca adecuada, revisa tres puntos: el público objetivo, "
+    "los requisitos y la fecha límite. Puedo mostrarte las convocatorias activas "
+    "o guiarte según el tipo de apoyo que buscas."
+)
+
+FREE_TEXT_FALLBACK_MESSAGE = (
+    "Puedo ayudarte con becas activas, requisitos, fechas de cierre, tipos de apoyo "
+    "y contacto con asesores. Prueba escribir, por ejemplo: “¿qué documentos necesito?” "
+    "o “quiero apoyo alimentario”."
 )

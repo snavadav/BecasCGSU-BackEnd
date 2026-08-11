@@ -35,6 +35,13 @@ class ChatNode(BaseModel):
 class ChatSelectRequest(BaseModel):
     """Lo que manda el frontend cuando el usuario presiona un botón."""
     node_id: str
+    page_path: Optional[str] = None
+
+
+class ChatMessageRequest(BaseModel):
+    """Mensaje escrito por el usuario y el contexto de la página actual."""
+    message: str
+    page_path: Optional[str] = None
 
 
 class ChatResponse(BaseModel):

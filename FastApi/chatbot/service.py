@@ -17,14 +17,19 @@ MAX_SCHOLARSHIPS_IN_MENU = 8
 
 # --- NODOS ESTÁTICOS (no dependen de la base de datos) ---
 
-def _node_root() -> ChatNode:
+def _node_root(page_path: str | None = None) -> ChatNode:
+    page_messages = {
+        "/becas": "Veo que estás revisando las becas disponibles. Puedo ayudarte a comparar opciones o consultar sus requisitos.",
+        "/contacto": "¿Necesitas orientación antes de contactar al área de becas? Puedo resolver dudas frecuentes o mostrarte convocatorias activas.",
+    }
+    contextual_message = page_messages.get(page_path, menu_tree.WELCOME_MESSAGE)
     return ChatNode(
         id="root",
-        message=menu_tree.WELCOME_MESSAGE,
+        message=f"{contextual_message}\n\n¿Qué te gustaría hacer?",
         options=[
-            ChatOption(label="🎓 Información sobre becas", next_node_id="becas_info"),
+            ChatOption(label="🎓 Explorar becas activas", next_node_id="becas_info"),
+            ChatOption(label="✨ Ayúdame a elegir una beca", next_node_id="elegir_beca"),
             ChatOption(label="📋 Requisitos y documentación", next_node_id="requisitos"),
-            ChatOption(label="🔍 Estado de mi solicitud", next_node_id="estado_solicitud"),
             ChatOption(label="🧑‍💼 Contacto con asesores", next_node_id="contacto_asesores"),
         ],
     )
@@ -35,18 +40,21 @@ def _node_requisitos() -> ChatNode:
         id="requisitos",
         message=menu_tree.REQUIREMENTS_MESSAGE,
         options=[
-            ChatOption(label="🎓 Ver becas disponibles", next_node_id="becas_info"),
+            ChatOption(label="🎓 Ver becas activas", next_node_id="becas_info"),
+            ChatOption(label="✨ Ayúdame a elegir", next_node_id="elegir_beca"),
             ChatOption(label="⬅️ Volver al menú principal", next_node_id="root"),
         ],
     )
 
 
-def _node_estado_solicitud() -> ChatNode:
+def _node_elegir_beca() -> ChatNode:
     return ChatNode(
-        id="estado_solicitud",
-        message=menu_tree.APPLICATION_STATUS_MESSAGE,
+        id="elegir_beca",
+        message=menu_tree.CHOOSING_HELP_MESSAGE,
         options=[
-            ChatOption(label="🧑‍💼 Contactar a un asesor", next_node_id="contacto_asesores"),
+            ChatOption(label="💰 Busco apoyo económico", next_node_id="becas_monetarias"),
+            ChatOption(label="🍽️ Busco apoyo alimentario", next_node_id="becas_alimentarias"),
+            ChatOption(label="🎓 Ver todas las becas", next_node_id="becas_info"),
             ChatOption(label="⬅️ Volver al menú principal", next_node_id="root"),
         ],
     )
@@ -73,7 +81,7 @@ async def _fetch_active_scholarships() -> list:
     try:
         response = await run_in_threadpool(
             lambda: supabase.table('scholarships')
-                .select('id, title, description, application_end_date')
+                .select('id, title, description, application_start_date, application_end_date, support_type')
                 .eq('status', 'active')
                 .limit(MAX_SCHOLARSHIPS_IN_MENU)
                 .execute()
@@ -131,6 +139,34 @@ async def _node_becas_info() -> ChatNode:
     )
 
 
+async def _node_becas_by_support(support_type: str, label: str) -> ChatNode:
+    scholarships = await _fetch_active_scholarships()
+    matching = [
+        scholarship for scholarship in scholarships
+        if (scholarship.get("support_type") or "").lower() == support_type.lower()
+    ]
+
+    if not matching:
+        return ChatNode(
+            id=f"becas_{support_type.lower()}",
+            message=f"Por ahora no encontré becas activas de apoyo {label.lower()}. Puedes revisar todas las convocatorias o consultar a un asesor.",
+            options=[
+                ChatOption(label="🎓 Ver todas las becas", next_node_id="becas_info"),
+                ChatOption(label="🧑‍💼 Contactar a un asesor", next_node_id="contacto_asesores"),
+                ChatOption(label="⬅️ Volver al menú principal", next_node_id="root"),
+            ],
+        )
+
+    return ChatNode(
+        id=f"becas_{support_type.lower()}",
+        message=f"Encontré {len(matching)} beca(s) con apoyo {label.lower()}. Elige una para conocer los detalles:",
+        options=[
+            ChatOption(label=scholarship["title"], next_node_id=f"{BECA_DETAIL_PREFIX}{scholarship['id']}")
+            for scholarship in matching
+        ] + [ChatOption(label="⬅️ Ver todas las becas", next_node_id="becas_info")],
+    )
+
+
 async def _node_beca_detail(scholarship_id: str) -> ChatNode:
     beca = await _fetch_scholarship_detail(scholarship_id)
 
@@ -146,9 +182,16 @@ async def _node_beca_detail(scholarship_id: str) -> ChatNode:
     message = (
         f"📌 {beca['title']}\n\n"
         f"{beca.get('description', '')}\n\n"
+        f"💡 Tipo de apoyo: {beca.get('support_type') or 'No especificado'}\n"
+        f"💰 Monto: {beca.get('monto') if beca.get('monto') is not None else 'No especificado'}\n"
         f"📅 Fecha límite: {beca.get('application_end_date', 'No especificada')}\n\n"
         f"Requisitos específicos:\n{requirements_text}"
     )
+
+    if beca.get("contact"):
+        message += f"\n\n📩 Contacto: {beca['contact']}"
+    if beca.get("url"):
+        message += f"\n🔗 Más información: {beca['url']}"
 
     return ChatNode(
         id=f"{BECA_DETAIL_PREFIX}{scholarship_id}",
@@ -163,19 +206,19 @@ async def _node_beca_detail(scholarship_id: str) -> ChatNode:
 
 # --- DISPATCHER PRINCIPAL ---
 
-async def get_node(node_id: str) -> ChatNode:
+async def get_node(node_id: str, page_path: str | None = None) -> ChatNode:
     """
     Punto de entrada único: dado un node_id, devuelve el ChatNode
     correspondiente (estático o consultado dinámicamente).
     """
     if node_id == "root":
-        return _node_root()
+        return _node_root(page_path)
 
     if node_id == "requisitos":
         return _node_requisitos()
 
-    if node_id == "estado_solicitud":
-        return _node_estado_solicitud()
+    if node_id == "elegir_beca":
+        return _node_elegir_beca()
 
     if node_id == "contacto_asesores":
         return _node_contacto_asesores()
@@ -183,8 +226,38 @@ async def get_node(node_id: str) -> ChatNode:
     if node_id == "becas_info":
         return await _node_becas_info()
 
+    if node_id == "becas_monetarias":
+        return await _node_becas_by_support("Monetaria", "monetario")
+
+    if node_id == "becas_alimentarias":
+        return await _node_becas_by_support("Alimentaria", "alimentario")
+
     if node_id.startswith(BECA_DETAIL_PREFIX):
         scholarship_id = node_id[len(BECA_DETAIL_PREFIX):]
         return await _node_beca_detail(scholarship_id)
 
     raise HTTPException(status_code=404, detail=f"Nodo de conversación '{node_id}' no existe")
+
+
+async def get_message_response(message: str, page_path: str | None = None) -> ChatNode:
+    """Clasificación simple de intenciones para que el texto libre sea útil."""
+    normalized = message.strip().lower()
+
+    if any(word in normalized for word in ("hola", "buenas", "inicio", "menu", "menú")):
+        return _node_root(page_path)
+    if any(word in normalized for word in ("requisito", "documento", "papel", "curp", "kardex")):
+        return _node_requisitos()
+    if any(word in normalized for word in ("aliment", "comida")):
+        return await _node_becas_by_support("Alimentaria", "alimentario")
+    if any(word in normalized for word in ("monto", "dinero", "económ", "econom")):
+        return await _node_becas_by_support("Monetaria", "monetario")
+    if any(word in normalized for word in ("beca", "fecha", "cierre", "convocatoria", "disponible")):
+        return await _node_becas_info()
+    if any(word in normalized for word in ("contacto", "asesor", "correo", "teléfono", "telefono")):
+        return _node_contacto_asesores()
+
+    return ChatNode(
+        id="texto_libre",
+        message=menu_tree.FREE_TEXT_FALLBACK_MESSAGE,
+        options=_node_root(page_path).options,
+    )
