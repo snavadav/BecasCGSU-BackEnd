@@ -214,26 +214,6 @@ async def get_scholarship_ranking(
                 }
             )
 
-        # Mantiene registros históricos incluso si una beca fue eliminada.
-        existing_ids = {
-            str(scholarship.get("id"))
-            for scholarship in scholarships
-        }
-
-        for scholarship_id, views in click_counts.items():
-            if not university_center_id and scholarship_id not in existing_ids:
-                ranking.append(
-                    {
-                        "id": scholarship_id,
-                        "title": historical_titles.get(
-                            scholarship_id,
-                            "Beca no disponible",
-                        ),
-                        "views": views,
-                        "status": "archived",
-                    }
-                )
-
         most_viewed = sorted(
             ranking,
             key=lambda item: (
