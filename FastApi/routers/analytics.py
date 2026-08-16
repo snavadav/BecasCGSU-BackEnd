@@ -134,7 +134,7 @@ async def register_scholarship_click(
 @router.get("/scholarships/ranking")
 async def get_scholarship_ranking(
     limit: int = Query(default=5, ge=1, le=20),
-    university_center_id: UUID | None = Query(default=None),
+    university_center_id: str | None = Query(default=None),
 ):
     """
     Obtiene las becas más y menos consultadas.
@@ -253,4 +253,65 @@ async def get_scholarship_ranking(
         raise HTTPException(
             status_code=500,
             detail="No se pudo obtener el ranking de becas",
+        )
+
+
+@router.get("/recent-activity")
+async def get_recent_activity(limit: int = Query(default=10, ge=1, le=30)):
+    """
+    Devuelve actividad reciente de becas para la Home Page.
+
+    Solo expone información pública de la beca y del centro; nunca devuelve
+    datos del usuario administrador que realizó el cambio.
+    """
+    if not supabase_admin:
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
+
+    try:
+        def fetch_activity():
+            activity = (
+                supabase_admin
+                .table("scholarship_activity_log")
+                .select("id,action,scholarship_id,scholarship_title,university_center_id,created_at")
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            centers = (
+                supabase_admin
+                .table("university_centers")
+                .select("id,name,acronym")
+                .execute()
+            )
+            return activity, centers
+
+        activity_response, centers_response = await run_in_threadpool(fetch_activity)
+        centers_by_id = {
+            str(center.get("id")): center
+            for center in (centers_response.data or [])
+        }
+
+        items = []
+        for item in activity_response.data or []:
+            center = centers_by_id.get(str(item.get("university_center_id")), {})
+            items.append({
+                "id": item.get("id"),
+                "action": item.get("action"),
+                "scholarship_id": item.get("scholarship_id"),
+                "scholarship_title": item.get("scholarship_title") or "Beca sin nombre",
+                "created_at": item.get("created_at"),
+                "center_name": center.get("name"),
+                "center_acronym": center.get("acronym"),
+            })
+
+        return {"status": "success", "items": items}
+
+    except Exception:
+        logger.exception("Error al obtener actividad reciente")
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo obtener la actividad reciente",
         )
