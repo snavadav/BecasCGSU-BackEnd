@@ -1,6 +1,6 @@
 
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, model_validator
 from typing import Optional, List, Literal
@@ -27,21 +27,6 @@ def verify_management_access(profile: dict):
     if profile.get("role") not in ["admin", "campus_admin", "reviewer"]:
         raise HTTPException(status_code=403, detail="No tienes acceso al panel de gestión")
 
-
-async def record_scholarship_activity(profile: dict, action: str, scholarship_id: str | None, university_center_id: str, title: str):
-    """Guarda el historial del panel. Un fallo de auditoría no revierte el CRUD."""
-    try:
-        await run_in_threadpool(
-            lambda: supabase_admin.table("scholarship_activity_log").insert({
-                "scholarship_id": scholarship_id,
-                "university_center_id": university_center_id,
-                "actor_id": profile["id"],
-                "action": action,
-                "scholarship_title": title,
-            }).execute()
-        )
-    except Exception:
-        logger.exception("No se pudo registrar la actividad de la beca")
 
 def verify_super_admin(profile: dict):
     """Verifica que el usuario sea super admin (admin global)."""
@@ -186,11 +171,12 @@ async def list_scholarship_types():
 # 0. LISTAR BECAS (Read) - Público
 @router.get(path="/scholarships")
 async def list_scholarships():
-    """Lista todas las becas con su centro universitario y tipo."""
+    """Lista las becas activas y cerradas visibles en el sitio público."""
     try:
         response = await run_in_threadpool(
             lambda: supabase.table('scholarships')
                 .select('*, university_centers(name, acronym), scholarship_types(name)')
+                .in_('status', ['active', 'closed'])
                 .order('created_at', desc=True)
                 .execute()
         )
@@ -198,6 +184,78 @@ async def list_scholarships():
     except Exception:
         logger.exception("Error listing scholarships")
         raise HTTPException(status_code=500, detail="Error al obtener becas")
+
+
+@router.get(path="/scholarship-activity")
+async def list_scholarship_activity(
+    limit: int = Query(default=10, ge=1, le=100),
+    all_activity: bool = Query(default=False),
+):
+    """Novedades públicas: altas y cambios de becas, sin datos del usuario que actuó."""
+    if not supabase_admin:
+        raise HTTPException(status_code=503, detail="Historial no disponible")
+
+    try:
+        def fetch_activity():
+            activity = (
+                supabase_admin.table("scholarship_activity_log")
+                .select(
+                    "id, scholarship_id, action, scholarship_title, changed_fields, created_at, "
+                    "university_centers(name, acronym)"
+                )
+                .in_("action", ["created", "updated"])
+                .order("created_at", desc=True)
+                .limit(1000)
+                .execute()
+            )
+            current_scholarships = (
+                supabase_admin.table("scholarships")
+                .select("id")
+                .limit(1000)
+                .execute()
+            )
+            return activity.data or [], {
+                row["id"] for row in (current_scholarships.data or [])
+            }
+
+        activity_rows, current_scholarship_ids = await run_in_threadpool(fetch_activity)
+
+        history = []
+        recent_event_times = {}
+        for row in activity_rows:
+            if row.get("scholarship_id") not in current_scholarship_ids:
+                continue
+
+            changed_fields = row.get("changed_fields") or []
+            if row.get("action") == "updated" and not changed_fields:
+                continue
+
+            event_key = (
+                row.get("scholarship_id"),
+                row.get("action"),
+                row.get("scholarship_title"),
+            )
+            event_time = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+            previous_time = recent_event_times.get(event_key)
+            if previous_time and abs((previous_time - event_time).total_seconds()) <= 3:
+                continue
+            recent_event_times[event_key] = event_time
+            history.append({
+                "id": row["id"],
+                "scholarship_id": row.get("scholarship_id"),
+                "action": row["action"],
+                "scholarship_title": row["scholarship_title"],
+                "changed_fields": changed_fields,
+                "created_at": row["created_at"],
+                "university_center": row.get("university_centers"),
+                "source": "activity_log",
+            })
+
+        history.sort(key=lambda item: item["created_at"], reverse=True)
+        return history if all_activity else history[:limit]
+    except Exception:
+        logger.exception("Error listing scholarship activity")
+        raise HTTPException(status_code=500, detail="Error al obtener la actividad reciente")
 
 
 @router.get(path="/management/scholarships")
@@ -289,10 +347,6 @@ async def create_scholarship(
         response = await run_in_threadpool(
             lambda: supabase_admin.table('scholarships').insert(data).execute()
         )
-        created = response.data[0]
-        await record_scholarship_activity(
-            profile, "created", created["id"], created["university_center_id"], created["title"]
-        )
         return {"status": "success", "message": "Beca creada", "data": response.data}
     except HTTPException:
         raise
@@ -356,10 +410,6 @@ async def update_scholarship(
         )
         if not response.data:
             raise HTTPException(status_code=404, detail="Beca no encontrada")
-        updated = response.data[0]
-        await record_scholarship_activity(
-            profile, "updated", updated["id"], updated["university_center_id"], updated["title"]
-        )
         return {"status": "success", "message": "Beca actualizada", "data": response.data}
 
     except HTTPException:
@@ -405,10 +455,6 @@ async def delete_scholarship(
         )
         if not response.data:
             raise HTTPException(status_code=404, detail="Beca no encontrada (ya eliminada?)")
-        deleted = response.data[0]
-        await record_scholarship_activity(
-            profile, "deleted", scholarship_id, existing.data["university_center_id"], deleted.get("title", "Beca eliminada")
-        )
         return {"status": "success", "message": "Beca eliminada", "data": response.data}
 
     except HTTPException:

@@ -87,6 +87,39 @@ async def get_total_visits():
         )
 
 
+@router.get("/scholarships/queries/total")
+async def get_total_scholarship_queries():
+    """Devuelve el total de consultas registradas sobre becas."""
+    if not supabase_admin:
+        raise HTTPException(
+            status_code=503,
+            detail="Servicio de base de datos no disponible",
+        )
+
+    try:
+        response = await run_in_threadpool(
+            lambda: (
+                supabase_admin
+                .table("scholarship_clicks")
+                .select("id", count="exact")
+                .execute()
+            )
+        )
+
+        return {
+            "status": "success",
+            "total_queries": response.count or 0,
+        }
+
+    except Exception:
+        logger.exception("Error al obtener el total de consultas de becas")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Error interno al obtener las consultas de becas",
+        )
+
+
 @router.post("/scholarships/{scholarship_id}/click")
 async def register_scholarship_click(
     scholarship_id: UUID,
