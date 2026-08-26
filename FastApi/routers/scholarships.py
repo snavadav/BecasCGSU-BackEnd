@@ -1,6 +1,6 @@
 
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, model_validator
 from typing import Optional, List, Literal
@@ -185,16 +185,60 @@ async def list_scholarship_types():
 
 # 0. LISTAR BECAS (Read) - Público
 @router.get(path="/scholarships")
-async def list_scholarships():
-    """Lista todas las becas con su centro universitario y tipo."""
+async def list_scholarships(
+    status: Optional[ScholarshipStatus] = None,
+    scholarship_type_id: Optional[str] = None,
+    university_center_id: Optional[str] = None,
+    search: Optional[str] = Query(default=None, max_length=200),
+    limit: int = Query(default=9, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    """Lista becas aplicando búsqueda, filtros y paginación."""
     try:
-        response = await run_in_threadpool(
-            lambda: supabase.table('scholarships')
-                .select('*, university_centers(name, acronym), scholarship_types(name)')
+        def query_scholarships():
+            query = (
+                supabase.table('scholarships')
+                .select(
+                    '*, university_centers(name, acronym), scholarship_types(name)',
+                    count='exact',
+                )
+            )
+
+            if status:
+                query = query.eq('status', status)
+            if scholarship_type_id:
+                query = query.eq('scholarship_type_id', scholarship_type_id)
+            if university_center_id:
+                query = query.eq('university_center_id', university_center_id)
+
+            normalized_search = search.strip() if search else ''
+            if normalized_search:
+                # PostgREST permite buscar en varias columnas mediante OR.
+                # Se eliminan caracteres con significado estructural para que
+                # el texto del usuario no altere la expresión del filtro.
+                safe_search = ''.join(
+                    character
+                    for character in normalized_search
+                    if character not in '(),'
+                )
+                if safe_search:
+                    pattern = f'%{safe_search}%'
+                    query = query.or_(
+                        f'title.ilike.{pattern},description.ilike.{pattern}'
+                    )
+
+            return (
+                query
                 .order('created_at', desc=True)
+                .range(offset, offset + limit - 1)
                 .execute()
-        )
-        return response.data
+            )
+
+        response = await run_in_threadpool(query_scholarships)
+        return {
+            'items': response.data or [],
+            'total': response.count or 0,
+        }
     except Exception:
         logger.exception("Error listing scholarships")
         raise HTTPException(status_code=500, detail="Error al obtener becas")
