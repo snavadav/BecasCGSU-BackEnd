@@ -30,8 +30,19 @@ def verify_management_access(profile: dict):
         raise HTTPException(status_code=403, detail="No tienes acceso al panel de gestión")
 
 
-async def record_scholarship_activity(profile: dict, action: str, scholarship_id: str | None, university_center_id: str, title: str):
-    """Guarda el historial del panel. Un fallo de auditoría no revierte el CRUD."""
+async def record_scholarship_activity(
+    profile: dict,
+    action: str,
+    scholarship_id: str | None,
+    university_center_id: str,
+    title: str,
+    changed_fields: list[str] | None = None,
+):
+    """
+    Guarda el historial del panel con el actor real. Un fallo de auditoría no
+    revierte el CRUD. El trigger log_scholarship_activity omite las escrituras
+    de service_role para no duplicar estos registros.
+    """
     try:
         await run_in_threadpool(
             lambda: supabase_admin.table("scholarship_activity_log").insert({
@@ -40,6 +51,7 @@ async def record_scholarship_activity(profile: dict, action: str, scholarship_id
                 "actor_id": profile["id"],
                 "action": action,
                 "scholarship_title": title,
+                "changed_fields": changed_fields or [],
             }).execute()
         )
     except Exception:
@@ -416,7 +428,8 @@ async def update_scholarship(
             raise HTTPException(status_code=404, detail="Beca no encontrada")
         updated = response.data[0]
         await record_scholarship_activity(
-            profile, "updated", updated["id"], updated["university_center_id"], updated["title"]
+            profile, "updated", updated["id"], updated["university_center_id"], updated["title"],
+            changed_fields=sorted(update_data.keys()),
         )
         return {"status": "success", "message": "Beca actualizada", "data": response.data}
 

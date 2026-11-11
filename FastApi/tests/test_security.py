@@ -356,3 +356,14 @@ def test_visit_count_uses_service_client(api, db, monkeypatch):
     db.tables["page_views"] = [{"id": "1"}, {"id": "2"}]
     r = api.get("/analytics/visits")
     assert r.status_code == 200 and r.json()["total_visits"] == 2
+
+
+def test_activity_log_records_actor_and_changed_fields(api, db):
+    admin = make_user(db, role="admin")
+    beca = make_scholarship(db)
+    r = api.put(f"/scholarships/{beca['id']}", json={"title": "Nuevo", "monto": 100}, headers=admin["headers"])
+    assert r.status_code == 200
+    logs = [c for c in db.calls if c[0] == "scholarship_activity_log" and c[1] == "insert"]
+    assert len(logs) == 1
+    assert logs[0][2]["actor_id"] == admin["id"]
+    assert logs[0][2]["changed_fields"] == ["monto", "title"]
