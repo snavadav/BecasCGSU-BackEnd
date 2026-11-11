@@ -344,3 +344,15 @@ def test_login_with_non_email_gets_generic_401(api, db):
     r = api.post("/login", json={"email": "217471988", "password": "x"})
     assert r.status_code == 401
     assert r.json() == {"detail": "Correo o contraseña incorrectos"}
+
+
+def test_visit_count_uses_service_client(api, db, monkeypatch):
+    import routers.analytics as a
+
+    class NoAnon:
+        def table(self, *_):
+            raise RuntimeError("permission denied for table page_views")
+    monkeypatch.setattr(a, "supabase", NoAnon())
+    db.tables["page_views"] = [{"id": "1"}, {"id": "2"}]
+    r = api.get("/analytics/visits")
+    assert r.status_code == 200 and r.json()["total_visits"] == 2

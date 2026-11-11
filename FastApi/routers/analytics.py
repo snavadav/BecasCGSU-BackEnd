@@ -59,8 +59,11 @@ async def register_visit():
 async def get_total_visits():
     """
     Devuelve el total de visitas registradas.
+
+    Se lee con service_role: la migración harden_public_access retiró a anon
+    el permiso de lectura sobre page_views, y solo se expone el conteo.
     """
-    if not supabase:
+    if not supabase_admin:
         raise HTTPException(
             status_code=503,
             detail="Servicio de base de datos no disponible",
@@ -69,7 +72,7 @@ async def get_total_visits():
     try:
         response = await run_in_threadpool(
             lambda: (
-                supabase
+                supabase_admin
                 .table("page_views")
                 .select("id", count="exact")
                 .execute()
