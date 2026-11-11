@@ -69,8 +69,12 @@ register_limiter = RateLimiter(config.REGISTER_MAX_ATTEMPTS, config.REGISTER_WIN
 
 
 class UserCredentials(BaseModel):
-    """Modelo para recibir email y password"""
-    email: EmailStr
+    """
+    Modelo para recibir email y password. El email no se valida como EmailStr:
+    la pantalla de login pide "Código" y cualquier valor inválido debe recibir
+    el mismo 401 genérico (un 422 con detalle rompe la UI y da pistas).
+    """
+    email: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
 
 

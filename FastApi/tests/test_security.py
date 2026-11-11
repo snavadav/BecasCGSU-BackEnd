@@ -294,3 +294,53 @@ def test_errors_do_not_leak_internals(api, db, monkeypatch):
     monkeypatch.setattr(s, "supabase", Boom())
     r = api.get("/scholarships")
     assert r.status_code == 500 and "supersecret" not in r.text and "db.internal" not in r.text
+
+
+# --- IP real del cliente (límite de intentos detrás de proxy) ---------------
+
+def _req(peer, headers=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(client=SimpleNamespace(host=peer), headers={k.lower(): v for k, v in (headers or {}).items()})
+
+
+def test_client_ip_ignores_spoofed_headers_without_trusted_proxy(monkeypatch):
+    from core import config, rate_limit
+    monkeypatch.setattr(config, "RUNNING_ON_VERCEL", False)
+    monkeypatch.setattr(config, "CLIENT_IP_HEADER", "")
+    spoof = {"X-Vercel-Forwarded-For": "1.1.1.1", "X-Real-IP": "2.2.2.2", "X-Forwarded-For": "3.3.3.3"}
+    assert rate_limit.client_ip(_req("203.0.113.9", spoof)) == "203.0.113.9"
+
+
+def test_client_ip_behind_nginx_uses_header_only_from_trusted_proxy(monkeypatch):
+    from core import config, rate_limit
+    monkeypatch.setattr(config, "RUNNING_ON_VERCEL", False)
+    monkeypatch.setattr(config, "CLIENT_IP_HEADER", "x-real-ip")
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", {"127.0.0.1", "::1"})
+    assert rate_limit.client_ip(_req("127.0.0.1", {"X-Real-IP": "198.51.100.7"})) == "198.51.100.7"
+    # Conexión directa (sin pasar por Nginx): no se confía en la cabecera.
+    assert rate_limit.client_ip(_req("203.0.113.9", {"X-Real-IP": "198.51.100.7"})) == "203.0.113.9"
+
+
+def test_client_ip_on_vercel(monkeypatch):
+    from core import config, rate_limit
+    monkeypatch.setattr(config, "RUNNING_ON_VERCEL", True)
+    assert rate_limit.client_ip(_req("10.0.0.1", {"X-Vercel-Forwarded-For": "198.51.100.8"})) == "198.51.100.8"
+
+
+def test_login_limit_is_per_client_behind_proxy(api, db, monkeypatch):
+    from core import config
+    monkeypatch.setattr(config, "RUNNING_ON_VERCEL", False)
+    monkeypatch.setattr(config, "CLIENT_IP_HEADER", "x-real-ip")
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", {"testclient"})
+    for i in range(25):
+        api.post("/login", json={"email": f"a{i}@example.com", "password": "x"}, headers={"X-Real-IP": "198.51.100.1"})
+    # Otro usuario detrás del mismo proxy no queda bloqueado.
+    r = api.post("/login", json={"email": "otro@example.com", "password": "x"}, headers={"X-Real-IP": "198.51.100.2"})
+    assert r.status_code == 401
+
+
+def test_login_with_non_email_gets_generic_401(api, db):
+    # La pantalla de login pide "Código"; un valor que no es correo no debe dar 422.
+    r = api.post("/login", json={"email": "217471988", "password": "x"})
+    assert r.status_code == 401
+    assert r.json() == {"detail": "Correo o contraseña incorrectos"}

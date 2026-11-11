@@ -1,0 +1,32 @@
+[Unit]
+Description=API de Becas CGSU (FastAPI/uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=becas
+Group=becas
+WorkingDirectory=/opt/becascgsu/backend/FastApi
+EnvironmentFile=/etc/becascgsu/backend.env
+ExecStart=/opt/becascgsu/backend/FastApi/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 2 --no-server-header
+Restart=on-failure
+RestartSec=5
+
+# Aislamiento del proceso
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

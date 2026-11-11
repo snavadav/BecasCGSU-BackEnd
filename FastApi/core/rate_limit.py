@@ -12,6 +12,8 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
 
+from core import config
+
 
 class RateLimiter:
     def __init__(self, max_attempts: int, window_seconds: int):
@@ -50,11 +52,24 @@ class RateLimiter:
 
 def client_ip(request: Request) -> str:
     """
-    IP del cliente. En Vercel se usa X-Vercel-Forwarded-For, que la plataforma
-    sobrescribe (el cliente no puede falsificarlo). No se confía en
-    X-Forwarded-For genérico porque cualquiera puede enviarlo.
+    IP real del cliente, sin confiar en cabeceras que el cliente pueda falsificar.
+
+    - En Vercel (VERCEL=1): X-Vercel-Forwarded-For, que la plataforma sobrescribe.
+    - Detrás de un proxy propio (Nginx): la cabecera de CLIENT_IP_HEADER
+      (p. ej. X-Real-IP), solo si la conexión viene de un proxy de TRUSTED_PROXIES.
+    - En cualquier otro caso: la IP de la conexión TCP.
     """
-    vercel_ip = request.headers.get("x-vercel-forwarded-for")
-    if vercel_ip:
-        return vercel_ip.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+
+    if config.RUNNING_ON_VERCEL:
+        vercel_ip = request.headers.get("x-vercel-forwarded-for")
+        if vercel_ip:
+            return vercel_ip.split(",")[0].strip()
+        return peer
+
+    if config.CLIENT_IP_HEADER and peer in config.TRUSTED_PROXIES:
+        forwarded = request.headers.get(config.CLIENT_IP_HEADER)
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+
+    return peer
