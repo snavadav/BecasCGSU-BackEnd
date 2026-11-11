@@ -1,10 +1,12 @@
 import logging
 from typing import Literal, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
 from core.database import supabase_admin
 from core.security import get_current_user_profile
+from core.validators import UUIDStr
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
 router = APIRouter()
@@ -18,9 +20,9 @@ StaffRole = Literal["admin", "campus_admin", "reviewer"]
 
 class AdminUserCreate(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=8, max_length=128)
     role: StaffRole
-    campus: Optional[str] = None
+    campus: Optional[UUIDStr] = None
     full_name: str = Field(min_length=2, max_length=120)
 
     @model_validator(mode="after")
@@ -33,7 +35,7 @@ class AdminUserCreate(BaseModel):
 
 class AdminUserUpdate(BaseModel):
     role: Optional[StaffRole] = None
-    campus: Optional[str] = None
+    campus: Optional[UUIDStr] = None
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     is_active: Optional[bool] = None
 
@@ -101,8 +103,9 @@ async def list_users(profile: dict = Depends(get_current_user_profile)):
         raise HTTPException(status_code=400, detail="Error al listar usuarios")
 
 @router.delete(path= "/admin/users/{user_id}")
-async def delete_user(user_id: str, profile: dict = Depends(get_current_user_profile)):
+async def delete_user(user_id: UUID, profile: dict = Depends(get_current_user_profile)):
     verify_super_admin(profile)
+    user_id = str(user_id)
     try:
         if user_id == profile.get("id"):
             raise HTTPException(status_code=400, detail="No puedes eliminar tu propia cuenta")
@@ -116,11 +119,12 @@ async def delete_user(user_id: str, profile: dict = Depends(get_current_user_pro
 
 @router.put(path= "/admin/users/{user_id}")
 async def update_user_role(
-    user_id: str,
+    user_id: UUID,
     update_data: AdminUserUpdate,
     profile: dict = Depends(get_current_user_profile)
 ):
     verify_super_admin(profile)
+    user_id = str(user_id)
     try:
         existing = await run_in_threadpool(
             lambda: supabase_admin.table("profiles").select("role, campus, is_active").eq("id", user_id).single().execute()

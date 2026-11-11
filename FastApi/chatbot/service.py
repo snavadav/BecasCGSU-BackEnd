@@ -3,6 +3,7 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from core.database import supabase
+from core.validators import is_uuid
 from .schemas import ChatNode, ChatOption
 from . import menu_tree
 
@@ -101,10 +102,11 @@ async def _fetch_scholarship_detail(scholarship_id: str) -> dict:
             lambda: supabase.table('scholarships')
                 .select('*')
                 .eq('id', scholarship_id)
-                .single()
+                .not_.in_('status', ['draft', 'archived'])
+                .limit(1)
                 .execute()
         )
-        return response.data
+        return response.data[0] if response.data else None
     except Exception:
         logger.exception("Error al consultar detalle de beca para el chatbot")
         raise HTTPException(status_code=500, detail="Error interno al consultar la beca")
@@ -234,9 +236,11 @@ async def get_node(node_id: str, page_path: str | None = None) -> ChatNode:
 
     if node_id.startswith(BECA_DETAIL_PREFIX):
         scholarship_id = node_id[len(BECA_DETAIL_PREFIX):]
+        if not is_uuid(scholarship_id):
+            raise HTTPException(status_code=404, detail="Beca no encontrada")
         return await _node_beca_detail(scholarship_id)
 
-    raise HTTPException(status_code=404, detail=f"Nodo de conversación '{node_id}' no existe")
+    raise HTTPException(status_code=404, detail="Nodo de conversación no existe")
 
 
 async def get_message_response(message: str, page_path: str | None = None) -> ChatNode:

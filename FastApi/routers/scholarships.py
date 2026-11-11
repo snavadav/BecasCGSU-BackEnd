@@ -2,11 +2,13 @@
 import logging
 from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, model_validator
-from typing import Optional, List, Literal
+from pydantic import BaseModel, Field, model_validator
+from typing import Annotated, Optional, List, Literal
 from datetime import datetime
+from uuid import UUID
 from core.database import supabase, supabase_admin  # público para lecturas, admin para escrituras
 from core.security import get_current_user_profile
+from core.validators import HttpUrlStr, UUIDStr
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -82,21 +84,29 @@ def verify_campus_ownership(profile: dict, university_center_id: str):
 # --- MODELOS DE DATOS ---
 
 ScholarshipStatus = Literal["active", "closed", "draft", "archived"]
+# Estados visibles para el público; draft y archived solo los ve el personal.
+PublicScholarshipStatus = Literal["active", "closed"]
+HIDDEN_STATUSES = ["draft", "archived"]
+
+ShortText = Annotated[str, Field(min_length=1, max_length=300)]
+LongText = Annotated[str, Field(min_length=1, max_length=10000)]
+OptText = Optional[Annotated[str, Field(max_length=500)]]
+RequirementList = Annotated[List[Annotated[str, Field(max_length=1000)]], Field(max_length=100)]
 
 
 class ScholarshipCreate(BaseModel):
-    title: str
-    description: str
-    university_center_id: str  # UUID
-    scholarship_type_id: Optional[str] = None  # UUID
-    requirements: Optional[List[str]] = []  # JSONB: lo manejamos como lista de textos
-    monto: Optional[float] = None
-    duracion: Optional[str] = None
-    target_audience: Optional[str] = None
-    frequency: Optional[str] = None
-    support_type: Optional[str] = None
-    contact: Optional[str] = None
-    url: Optional[str] = None
+    title: ShortText
+    description: LongText
+    university_center_id: UUIDStr
+    scholarship_type_id: Optional[UUIDStr] = None
+    requirements: Optional[RequirementList] = []  # JSONB: lo manejamos como lista de textos
+    monto: Optional[float] = Field(default=None, ge=0, le=1_000_000_000)
+    duracion: OptText = None
+    target_audience: OptText = None
+    frequency: OptText = None
+    support_type: OptText = None
+    contact: OptText = None
+    url: HttpUrlStr = None
     application_start_date: datetime
     application_end_date: datetime
     status: ScholarshipStatus = "active"
@@ -112,18 +122,18 @@ class ScholarshipCreate(BaseModel):
 
 
 class ScholarshipUpdate(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
-    university_center_id: Optional[str] = None
-    scholarship_type_id: Optional[str] = None
-    requirements: Optional[List[str]] = None
-    monto: Optional[float] = None
-    duracion: Optional[str] = None
-    target_audience: Optional[str] = None
-    frequency: Optional[str] = None
-    support_type: Optional[str] = None
-    contact: Optional[str] = None
-    url: Optional[str] = None
+    title: Optional[ShortText] = None
+    description: Optional[LongText] = None
+    university_center_id: Optional[UUIDStr] = None
+    scholarship_type_id: Optional[UUIDStr] = None
+    requirements: Optional[RequirementList] = None
+    monto: Optional[float] = Field(default=None, ge=0, le=1_000_000_000)
+    duracion: OptText = None
+    target_audience: OptText = None
+    frequency: OptText = None
+    support_type: OptText = None
+    contact: OptText = None
+    url: HttpUrlStr = None
     application_start_date: Optional[datetime] = None
     application_end_date: Optional[datetime] = None
     status: Optional[ScholarshipStatus] = None
@@ -186,9 +196,9 @@ async def list_scholarship_types():
 # 0. LISTAR BECAS (Read) - Público
 @router.get(path="/scholarships")
 async def list_scholarships(
-    status: Optional[ScholarshipStatus] = None,
-    scholarship_type_id: Optional[str] = None,
-    university_center_id: Optional[str] = None,
+    status: Optional[PublicScholarshipStatus] = None,
+    scholarship_type_id: Optional[UUID] = None,
+    university_center_id: Optional[UUID] = None,
     search: Optional[str] = Query(default=None, max_length=200),
     limit: int = Query(default=9, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -204,12 +214,15 @@ async def list_scholarships(
                 )
             )
 
+            # El endpoint es público: nunca devuelve borradores ni archivadas.
             if status:
                 query = query.eq('status', status)
+            else:
+                query = query.not_.in_('status', HIDDEN_STATUSES)
             if scholarship_type_id:
-                query = query.eq('scholarship_type_id', scholarship_type_id)
+                query = query.eq('scholarship_type_id', str(scholarship_type_id))
             if university_center_id:
-                query = query.eq('university_center_id', university_center_id)
+                query = query.eq('university_center_id', str(university_center_id))
 
             normalized_search = search.strip() if search else ''
             if normalized_search:
@@ -219,7 +232,7 @@ async def list_scholarships(
                 safe_search = ''.join(
                     character
                     for character in normalized_search
-                    if character not in '(),'
+                    if character not in '(),"\\*:'
                 )
                 if safe_search:
                     pattern = f'%{safe_search}%'
@@ -348,11 +361,12 @@ async def create_scholarship(
 # 2. ACTUALIZAR BECA (Update) - Admin
 @router.put(path="/scholarships/{scholarship_id}")
 async def update_scholarship(
-    scholarship_id: str,
+    scholarship_id: UUID,
     scholarship: ScholarshipUpdate,
     profile: dict = Depends(get_current_user_profile)
 ):
     """Actualiza una beca existente. Requiere permisos de admin o campus_admin."""
+    scholarship_id = str(scholarship_id)
     verify_admin_or_campus_admin(profile)
 
     if not supabase_admin:
@@ -416,10 +430,11 @@ async def update_scholarship(
 # 3. ELIMINAR BECA (Delete) - Admin
 @router.delete(path="/scholarships/{scholarship_id}")
 async def delete_scholarship(
-    scholarship_id: str,
+    scholarship_id: UUID,
     profile: dict = Depends(get_current_user_profile)
 ):
     """Elimina una beca. Requiere permisos de admin o campus_admin."""
+    scholarship_id = str(scholarship_id)
     verify_admin_or_campus_admin(profile)
 
     if not supabase_admin:

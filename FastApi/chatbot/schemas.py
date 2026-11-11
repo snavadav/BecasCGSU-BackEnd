@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 
 class BecaCreate(BaseModel):
@@ -34,14 +34,14 @@ class ChatNode(BaseModel):
 
 class ChatSelectRequest(BaseModel):
     """Lo que manda el frontend cuando el usuario presiona un botón."""
-    node_id: str
-    page_path: Optional[str] = None
+    node_id: str = Field(min_length=1, max_length=100)
+    page_path: Optional[str] = Field(default=None, max_length=200)
 
 
 class ChatMessageRequest(BaseModel):
     """Mensaje escrito por el usuario y el contexto de la página actual."""
-    message: str
-    page_path: Optional[str] = None
+    message: str = Field(min_length=1, max_length=1000)
+    page_path: Optional[str] = Field(default=None, max_length=200)
 
 
 class ChatResponse(BaseModel):

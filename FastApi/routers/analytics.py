@@ -12,6 +12,9 @@ from core.database import supabase, supabase_admin
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 logger = logging.getLogger(__name__)
 
+# Borradores y becas archivadas nunca se exponen en endpoints públicos.
+HIDDEN_STATUSES = ["draft", "archived"]
+
 
 class ScholarshipClickCreate(BaseModel):
     title: str = Field(min_length=1, max_length=250)
@@ -101,9 +104,30 @@ async def register_scholarship_click(
             detail="Servicio de base de datos no disponible",
         )
 
+    try:
+        # El título se toma de la base de datos, no del cliente, y solo se
+        # registran clics sobre becas públicas existentes.
+        existing = await run_in_threadpool(
+            lambda: (
+                supabase_admin
+                .table("scholarships")
+                .select("id,title")
+                .eq("id", str(scholarship_id))
+                .not_.in_("status", HIDDEN_STATUSES)
+                .limit(1)
+                .execute()
+            )
+        )
+    except Exception:
+        logger.exception("Error al validar la beca del clic")
+        raise HTTPException(status_code=500, detail="No se pudo registrar la consulta de la beca")
+
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="Beca no encontrada")
+
     row = {
         "scholarship_id": str(scholarship_id),
-        "scholarship_title": payload.title.strip(),
+        "scholarship_title": existing.data[0].get("title") or payload.title.strip(),
     }
 
     try:
@@ -134,7 +158,7 @@ async def register_scholarship_click(
 @router.get("/scholarships/ranking")
 async def get_scholarship_ranking(
     limit: int = Query(default=5, ge=1, le=20),
-    university_center_id: str | None = Query(default=None),
+    university_center_id: UUID | None = Query(default=None),
 ):
     """
     Obtiene las becas más y menos consultadas.
@@ -174,6 +198,7 @@ async def get_scholarship_ranking(
                     )
                     """
                 )
+                .not_.in_("status", HIDDEN_STATUSES)
             )
             if university_center_id:
                 query = query.eq("university_center_id", str(university_center_id))
@@ -286,9 +311,26 @@ async def get_recent_activity(limit: int = Query(default=10, ge=1, le=30)):
                 .select("id,name,acronym")
                 .execute()
             )
-            return activity, centers
+            ids = list({
+                str(row["scholarship_id"])
+                for row in (activity.data or [])
+                if row.get("scholarship_id")
+            })
+            statuses = (
+                supabase_admin
+                .table("scholarships")
+                .select("id,status")
+                .in_("id", ids)
+                .execute()
+                if ids else None
+            )
+            return activity, centers, statuses
 
-        activity_response, centers_response = await run_in_threadpool(fetch_activity)
+        activity_response, centers_response, statuses_response = await run_in_threadpool(fetch_activity)
+        status_by_id = {
+            str(row.get("id")): row.get("status")
+            for row in ((statuses_response.data if statuses_response else None) or [])
+        }
         centers_by_id = {
             str(center.get("id")): center
             for center in (centers_response.data or [])
@@ -296,6 +338,10 @@ async def get_recent_activity(limit: int = Query(default=10, ge=1, le=30)):
 
         items = []
         for item in activity_response.data or []:
+            current_status = status_by_id.get(str(item.get("scholarship_id")))
+            # Oculta actividad de becas que hoy son borrador o archivadas.
+            if item.get("action") != "deleted" and (current_status is None or current_status in HIDDEN_STATUSES):
+                continue
             center = centers_by_id.get(str(item.get("university_center_id")), {})
             items.append({
                 "id": item.get("id"),

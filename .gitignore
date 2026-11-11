@@ -31,3 +31,6 @@ supabase/.temp/
 # --- Otros ---
 .ss/
 package-lock.json
+# Dependencias de Node (CLI de Supabase) y caché de pruebas
+node_modules/
+.pytest_cache/

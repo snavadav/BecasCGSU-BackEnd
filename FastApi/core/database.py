@@ -1,5 +1,5 @@
 import os
-from supabase import create_client, Client
+from supabase import create_client, Client, ClientOptions
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -29,3 +29,20 @@ else:
         print(f"Error al conectar con Supabase: {e}")
         supabase = None
         supabase_admin = None
+
+
+def new_auth_client() -> Client | None:
+    """
+    Cliente aislado para operaciones de autenticación de un usuario
+    (login/registro/logout). No se debe usar el cliente global `supabase`
+    para esto: supabase-py guarda la sesión en el cliente y, a partir de ese
+    momento, todas las consultas "públicas" se ejecutarían con el JWT del
+    último usuario que inició sesión.
+    """
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        return None
+    return create_client(
+        SUPABASE_URL,
+        SUPABASE_ANON_KEY,
+        options=ClientOptions(auto_refresh_token=False, persist_session=False),
+    )
